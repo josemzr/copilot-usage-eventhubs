@@ -6,6 +6,7 @@ import io
 import json
 import zlib
 from collections import Counter
+from datetime import datetime, timezone
 
 MAX_DECODED_BYTES = 8 * 1024 * 1024
 BODY_FIELDS = ("model", "messages", "tools", "agent", "agent_name", "mode_name")
@@ -49,6 +50,39 @@ def decode_records(data):
     return records
 
 
+def declared_encoding(record):
+    headers = record.get("headers")
+    if not isinstance(headers, dict):
+        return None
+    for key, value in headers.items():
+        if key.lower() != "content-encoding":
+            continue
+        if isinstance(value, list) and len(value) == 1:
+            value = value[0]
+        if isinstance(value, str) and value.lower() in ("zstd", "gzip", "br", "deflate"):
+            return value.lower()
+    return None
+
+
+def sse_summary(body, truncated):
+    parsed = malformed = 0
+    for block in body.replace("\r\n", "\n").split("\n\n"):
+        data = "\n".join(
+            line[5:].removeprefix(" ") for line in block.splitlines() if line.startswith("data:")
+        )
+        if not data or data == "[DONE]":
+            continue
+        try:
+            strict_json(data)
+            parsed += 1
+        except (ValueError, RecursionError):
+            malformed += 1
+    status = "sse_parsed" if parsed and not malformed else "sse_malformed"
+    if truncated:
+        status = "truncated_sse_parseable" if parsed and not malformed else "truncated_sse_malformed"
+    return {"status": status, "format": "sse", "json_frames": parsed, "malformed_frames": malformed}
+
+
 def body_summary(record):
     body = record.get("body")
     truncated = record.get("truncated") is True
@@ -57,6 +91,14 @@ def body_summary(record):
     try:
         parsed = strict_json(body)
     except (ValueError, RecursionError):
+        encoding = declared_encoding(record)
+        if encoding:
+            return {
+                "status": "truncated_encoded_unparsed" if truncated else "encoded_unparsed",
+                "declared_content_encoding": encoding,
+            }
+        if body.lstrip().startswith(("event:", "data:")):
+            return sse_summary(body, truncated)
         return {"status": "truncated_malformed" if truncated else "malformed"}
     result = {"status": "truncated_parseable" if truncated else "parsed"}
     if isinstance(parsed, dict):
@@ -65,6 +107,23 @@ def body_summary(record):
         }
     else:
         result["json_type"] = type(parsed).__name__
+    return result
+
+
+def timestamp_summary(value):
+    result = {"observed_type": type(value).__name__, "representation": "unrecognized"}
+    if type(value) is int:
+        result["representation"] = "epoch_ms_integer"
+        number = value
+    elif isinstance(value, str) and len(value) <= 16 and value.isascii() and value.isdecimal():
+        result["representation"] = "epoch_ms_string"
+        number = int(value)
+    else:
+        return result
+    try:
+        result["utc"] = datetime.fromtimestamp(number / 1000, timezone.utc).isoformat()
+    except (ValueError, OverflowError, OSError):
+        result["conversion_error"] = "timestamp_out_of_range"
     return result
 
 
@@ -100,6 +159,7 @@ class Analyzer:
         self.counts["body_" + result["body"]["status"]] += 1
         timestamp = record.get("@timestamp")
         result["timestamp_is_epoch_ms_integer"] = type(timestamp) is int
+        result["timestamp"] = timestamp_summary(timestamp)
         result["schema_issues"] = [
             key for key, expected in (
                 ("user_id", int), ("enterprise_id", int), ("endpoint", str),

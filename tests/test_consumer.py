@@ -84,6 +84,29 @@ class AnalysisTests(unittest.TestCase):
         item["user_id"] = True
         self.assertIn("user_id", Analyzer().inspect(item)["schema_issues"])
 
+    def test_observed_body_formats_and_timestamp_mismatch(self):
+        sse = 'event: delta\ndata: {"text":"SYNTHETIC_PRIVATE_PROMPT"}\n\n'
+        summary = body_summary({"body": sse})
+        self.assertEqual(summary["status"], "sse_parsed")
+        self.assertEqual(summary["json_frames"], 1)
+        self.assertNotIn("SYNTHETIC_PRIVATE_PROMPT", json.dumps(summary))
+        partial = body_summary({"body": sse + 'data: {"text":', "truncated": True})
+        self.assertEqual(partial["status"], "truncated_sse_malformed")
+        self.assertEqual(partial["malformed_frames"], 1)
+        encoded = body_summary({
+            "body": "synthetic-opaque-body",
+            "headers": {"Content-Encoding": ["zstd"], "Authorization": ["SECRET_TOKEN"]},
+        })
+        self.assertEqual(encoded["status"], "encoded_unparsed")
+        self.assertEqual(encoded["declared_content_encoding"], "zstd")
+        self.assertNotIn("SECRET_TOKEN", json.dumps(encoded))
+        item = record()
+        item["@timestamp"] = "1700000000000"
+        inspected = Analyzer().inspect(item)
+        self.assertEqual(inspected["timestamp"]["representation"], "epoch_ms_string")
+        self.assertIn("@timestamp", inspected["schema_issues"])
+        self.assertFalse(inspected["timestamp_is_epoch_ms_integer"])
+
     def test_capacity_is_explicit_not_evicted(self):
         analyzer = Analyzer(limit=1)
         analyzer.inspect(record())

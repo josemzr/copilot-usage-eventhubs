@@ -229,7 +229,10 @@ Only add **`--raw` explicitly** when authorized to inspect sensitive bodies:
 `raw.jsonl` holds original EventData bytes as `transport_base64`, with SDK metadata.
 Base64 is **not encryption or redaction**. Inspect it locally with an authorized
 JSON tool. Do not paste bodies into issues, chat, screenshots, or external tools.
-Raw writes include audit events too. Securely dispose of local captures according
+Raw writes include audit events and request headers too; an `Authorization` field
+was observed, so treat the entire raw capture as potentially credential-bearing.
+The default summary never emits header values other than recognized content-encoding
+labels. Securely dispose of local captures according
 to your organization's policy; permissions alone do not provide encryption at rest.
 
 The decoder accepts UTF-8 JSON objects, object arrays, NDJSON, and gzip by magic
@@ -265,6 +268,29 @@ truncated-parseable/truncated-malformed/truncated-non-string. A parseable trimme
 body is still incomplete. Absence of `truncated` means false according to the
 published schema; malformed Boolean types are reported as schema issues.
 
+The observed Event Hubs envelopes used **13-digit epoch-millisecond strings** for
+`@timestamp`, not the published integer type. The reader preserves raw data,
+reports the schema mismatch and original type, and converts recognized numeric
+timestamps to UTC in metadata; it does not silently coerce the original envelope.
+
+Observed bodies also differed from the simple JSON-body expectation:
+
+* Complete response bodies sometimes contained **SSE** (`event:` / `data:`).
+  The reader reports JSON data-frame counts as `sse_parsed` or `sse_malformed`;
+  truncated variants stay explicitly marked incomplete, even if some frames parse.
+* Several request headers declared **`Content-Encoding: zstd`**, while their recorded
+  body strings were not directly JSON-decodable. The reader reports `encoded_unparsed`
+  (or its truncated variant), not a successfully decompressed payload.
+* For the controlled primary request, strict Latin-1 byte restoration failed
+  because the string contained non-Latin-1 codepoints, and its restorable prefix
+  lacked the Zstandard magic bytes. UTF-8 re-encoding also failed a bounded
+  Zstandard probe. No Unicode replacement characters were observed, but that alone
+  does not establish byte fidelity. The body encoding remains unresolved; no
+  guessed conversion or silent repair is used.
+
+These **body-field formats are separate from EventData transport encoding**.
+The observed outer Event Hubs messages were plain UTF-8 JSON, not gzip.
+
 Deduplication uses `event_id` within this bounded run; inconsistent duplicates are
 reported separately. Records without IDs cannot be reliably deduplicated.
 Correlation uses `github_request_id` regardless of arrival order and counts IDs
@@ -294,7 +320,7 @@ string does not establish that it identifies the selected agent. Preserve only a
 sanitized finding stating the observed field path, type, and whether it actually
 distinguished the two interactions.
 
-### Validation status
+### Empirical validation
 
 Infrastructure was deployed in Sweden Central and its Standard capacity 1,
 two partitions, one-day retention, and Send-only hub policy were read back.
@@ -313,14 +339,51 @@ sent an explicitly synthetic transport probe. This verifies Azure sending, **not
 GitHub-origin usage records**.
 
 The first receiver run after that probe still received no events despite a retained
-synthetic event in partition metadata. Actual data-plane receiving must be verified,
-not inferred from metadata access or an inherited Azure management role.
+synthetic event in partition metadata. After an explicitly approved **hub-only Data
+Receiver grant** for the local Azure CLI user, actual receiving succeeded. This
+sequence does not make silence or metadata access a definitive authorization test;
+verify actual receiving instead of inferring it from an inherited management role.
 
-**GitHub-origin request/response delivery, actual transport encoding, and
-custom-agent attribution have not yet been empirically confirmed.** A synthetic
-send or GitHub endpoint check alone would not confirm those findings. The receiver
-always reports `github_flow_verified: false`; establishing provenance and matching
-an authorized interaction is a separate manual step.
+The enterprise owner manually passed GitHub's endpoint check, saved the destination,
+and generated harmless test usage. A later bounded earliest capture contained:
+
+| Observation | Result |
+| --- | --- |
+| Event Hubs messages / decoded records | 27 / 27 |
+| Usage records | 12: 6 requests and 6 responses |
+| Correlated request IDs with both types | 6 |
+| Other records | 14 audit actions and 1 explicit Azure synthetic transport probe |
+| Duplicate event IDs | 0 in this capture |
+| Body formats | 5 declared-encoded/unparsed, 3 JSON-parsed, 2 complete SSE, 2 truncated SSE with malformed frames |
+| Timestamp type | All 12 usage records had epoch-ms strings rather than integers |
+
+**Controlled VS Code delivery was confirmed**: a selected synthetic custom agent
+returned a known marker, found by reconstructing only text/content fields from
+12 complete, nontruncated SSE JSON frames in its paired response. The primary
+records' timestamps were `10:40:58.505Z` (request) and `10:40:58.391Z` (response)
+on 2026-11-27. Their inversion means they must not be subtracted as model
+latency. A following plain-JSON auxiliary request at `10:40:59.973Z` also contained
+the marker, with a response at `10:40:59.991Z`; it is not another proven user interaction.
+
+**User correlation was confirmed within this capture**: each pair used a consistent
+`user_id`, and that identifier joined to `actor_id` in audit records with one
+consistent actor/login. No username field was present in the usage envelope.
+Keep the actual identifiers and login private; this observation is not a promise
+that every stream always supplies a joinable audit event.
+
+**Server-side custom-agent naming remains unresolved.** The selected agent's name
+was not found in readable bodies, reconstructed SSE text, or inspected
+non-Authorization request headers. The compressed primary request was not decoded,
+so this is not proof the name is absent from all underlying payloads. User-confirmed
+agent selection plus the marker establishes the controlled interaction, not a
+dedicated server-side agent-name field.
+
+Earlier GitHub.com usage, the controlled VS Code interaction, auxiliary requests,
+ordinary audit actions, and the Azure synthetic transport probe are deliberately
+not conflated. A synthetic send or endpoint check alone would not confirm Copilot
+delivery. The receiver continues to report `github_flow_verified: false` because
+producer provenance and controlled-marker matching are **manual evidence review**,
+not an assertion it can make from arbitrary received bytes.
 
 ## Troubleshooting and limits
 
