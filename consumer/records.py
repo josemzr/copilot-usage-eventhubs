@@ -10,6 +10,14 @@ from datetime import datetime, timezone
 
 MAX_DECODED_BYTES = 8 * 1024 * 1024
 BODY_FIELDS = ("model", "messages", "tools", "agent", "agent_name", "mode_name")
+SENSITIVE_HEADERS = frozenset((
+    "authorization", "proxy-authorization", "cookie", "set-cookie",
+    "api-key", "apikey", "x-api-key", "x-goog-api-key", "x-azure-api-key",
+    "x-openai-api-key", "ocp-apim-subscription-key", "x-subscription-key",
+    "x-auth-token", "x-access-token", "x-session-token", "x-session-id",
+    "session-id", "x-csrf-token", "x-xsrf-token", "x-github-token",
+    "x-ms-token-aad-access-token", "x-ms-token-aad-id-token",
+))
 
 
 class DecodeError(ValueError):
@@ -48,6 +56,24 @@ def decode_records(data):
     if not records or any(not isinstance(record, dict) for record in records):
         raise DecodeError("expected_object_records")
     return records
+
+
+def redacted_transport(records):
+    redacted = []
+    for record in records:
+        copy = record.copy()
+        headers = record.get("headers")
+        if headers is not None:
+            if not isinstance(headers, dict):
+                raise DecodeError("unsupported_headers_shape")
+            copy["headers"] = {
+                key: (
+                    ["[REDACTED]"] * len(value) if isinstance(value, list) else "[REDACTED]"
+                ) if key.lower() in SENSITIVE_HEADERS else value
+                for key, value in headers.items()
+            }
+        redacted.append(copy)
+    return json.dumps(redacted, separators=(",", ":"), allow_nan=False).encode("utf-8")
 
 
 def declared_encoding(record):

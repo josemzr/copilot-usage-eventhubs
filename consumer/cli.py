@@ -13,7 +13,7 @@ from contextlib import ExitStack
 from datetime import datetime, timezone
 from pathlib import Path
 
-from .records import Analyzer, DecodeError, decode_records
+from .records import Analyzer, DecodeError, decode_records, redacted_transport
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
@@ -117,9 +117,17 @@ async def capture(args, output):
             }
             try:
                 data = b"".join(event.body)
-                if raw:
-                    write_line(raw, {**message, "transport_base64": base64.b64encode(data).decode()})
                 records = decode_records(data)
+                if raw:
+                    safe_data = redacted_transport(records)
+                    write_line(raw, {
+                        **message,
+                        "transport_base64": base64.b64encode(safe_data).decode(),
+                        "transport_representation": "decoded_json_array_with_redacted_headers",
+                        "original_transport_encoding": (
+                            "gzip" if data.startswith(b"\x1f\x8b") else "utf8_json_or_ndjson"
+                        ),
+                    })
                 message["records"] = [analyzer.inspect(record) for record in records]
             except DecodeError as exc:
                 message["failure"] = str(exc)
@@ -187,7 +195,8 @@ def main(argv=None):
     parser.add_argument("--start", required=True, type=utc_start)
     parser.add_argument("--seconds", default=60, type=duration)
     parser.add_argument("--output", required=True, help="New private directory outside the repository")
-    parser.add_argument("--raw", action="store_true", help="Explicitly capture sensitive transport bytes")
+    parser.add_argument("--raw", action="store_true",
+                        help="Capture sensitive bodies with authentication/session headers redacted")
     args = parser.parse_args(argv)
     # Disable SDK logging in this standalone CLI; all failures go to the explicit report.
     logging.disable(logging.CRITICAL)

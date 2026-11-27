@@ -12,7 +12,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from consumer.cli import bounded_receive, capture, duration, private_file, private_output, utc_start, write_line
-from consumer.records import Analyzer, DecodeError, body_summary, decode_records
+from consumer.records import Analyzer, DecodeError, body_summary, decode_records, redacted_transport
 
 
 def record(kind="request", event_id="synthetic-event-1", request_id="synthetic-request-1"):
@@ -48,6 +48,10 @@ class TransportTests(unittest.TestCase):
         with patch("consumer.records.MAX_DECODED_BYTES", 100):
             with self.assertRaisesRegex(DecodeError, "decoded_size_limit"):
                 decode_records(gzip.compress(b" " * 101))
+
+    def test_unsupported_header_shape_cannot_be_saved_as_raw(self):
+        with self.assertRaisesRegex(DecodeError, "unsupported_headers_shape"):
+            redacted_transport([{"headers": "Authorization: SYNTHETIC_SECRET"}])
 
 
 class AnalysisTests(unittest.TestCase):
@@ -196,7 +200,18 @@ class RuntimeTests(unittest.IsolatedAsyncioTestCase):
             await bounded_receive(Broken(), None, None, "-1", 5, asyncio.Event())
 
     async def test_capture_raw_is_opt_in_and_stdout_stays_private(self):
-        payload = json.dumps(record()).encode()
+        item = record()
+        item["headers"] = {
+            "aUtHoRiZaTiOn": ["CANARY_AUTH_SECRET"],
+            "Proxy-Authorization": "CANARY_PROXY_SECRET",
+            "COOKIE": ["CANARY_COOKIE_SECRET"],
+            "set-cookie": ["CANARY_SESSION_SECRET"],
+            "X-Api-Key": ["CANARY_API_SECRET"],
+            "Ocp-Apim-Subscription-Key": ["CANARY_SUBSCRIPTION_SECRET"],
+            "Content-Encoding": ["identity"],
+            "Copilot-Integration-Id": ["synthetic-client"],
+        }
+        payload = json.dumps(item).encode()
 
         class Context:
             def __init__(self, **kwargs):
@@ -239,7 +254,16 @@ class RuntimeTests(unittest.IsolatedAsyncioTestCase):
                 if raw:
                     import base64
                     transport = json.loads((directory / "raw.jsonl").read_text())
-                    self.assertEqual(base64.b64decode(transport["transport_base64"]), payload)
+                    saved = base64.b64decode(transport["transport_base64"])
+                    self.assertNotIn(b"CANARY_", saved)
+                    restored = decode_records(saved)[0]
+                    self.assertEqual(restored["body"], item["body"])
+                    self.assertEqual(set(restored["headers"]), set(item["headers"]))
+                    self.assertEqual(restored["headers"]["aUtHoRiZaTiOn"], ["[REDACTED]"])
+                    self.assertEqual(restored["headers"]["Proxy-Authorization"], "[REDACTED]")
+                    self.assertEqual(restored["headers"]["Copilot-Integration-Id"], ["synthetic-client"])
+                    self.assertEqual({k: v for k, v in restored.items() if k != "headers"},
+                                     {k: v for k, v in item.items() if k != "headers"})
                 summary = json.loads((directory / "summary.json").read_text())
                 self.assertEqual(summary["transport_messages"], 1)
                 self.assertTrue(summary["connection_preflight_passed"])

@@ -1,0 +1,27 @@
+[
+  {
+    "type": "request",
+    "user_id": 1,
+    "enterprise_id": 2,
+    "endpoint": "/chat/completions",
+    "body": "{\"model\":\"example-model\",\"messages\":[{\"role\":\"user\",\"content\":\"Say hello.\"}]}",
+    "@timestamp": "1767225600000",
+    "event_id": "example-request-record",
+    "github_request_id": "example-correlation-id",
+    "headers": {
+      "Authorization": ["[REDACTED]"],
+      "Content-Type": ["application/json"],
+      "Copilot-Integration-Id": ["example-client"]
+    }
+  },
+  {
+    "type": "response",
+    "user_id": 1,
+    "enterprise_id": 2,
+    "endpoint": "/chat/completions",
+    "body": "event: delta\ndata: {\"text\":\"Hello from the synthetic lab.\"}\n\n",
+    "@timestamp": "1767225600100",
+    "event_id": "example-response-record",
+    "github_request_id": "example-correlation-id"
+  }
+]
