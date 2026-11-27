@@ -1,0 +1,2 @@
+azure-eventhub>=5.12,<6
+azure-identity>=1.17,<2

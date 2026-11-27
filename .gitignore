@@ -1,0 +1,16 @@
+.venv/
+__pycache__/
+*.pyc
+.env
+.env.*
+*.connection
+*.secret
+*.key
+*.pem
+secrets.*
+credentials.*
+raw*.json
+captures/
+private/
+*.jsonl
+infra/*.json
